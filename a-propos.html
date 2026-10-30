@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>À propos · Gymnase — Frédéric Jaccard</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23000000'/%3E%3Ctext x='32' y='43' font-family='Arial,sans-serif' font-size='28' font-weight='bold' fill='%23FFFFFF' text-anchor='middle'%3EFJ%3C/text%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2320241F'/%3E%3Ctext x='32' y='43' font-family='Arial,sans-serif' font-size='28' font-weight='bold' fill='%23FFFFFF' text-anchor='middle'%3EFJ%3C/text%3E%3C/svg%3E">
 <meta name="description" content="Parcours de Frédéric Jaccard, enseignant d'informatique et de mathématiques, ingénieur EPFL : Suisse, Nouvelle-Zélande, Australie.">
 <link href="https://fonts.googleapis.com/css2?family=Quattrocento+Sans:wght@400;700&display=swap" rel="stylesheet">
 <style>
@@ -75,11 +75,11 @@ footer a:hover{color:var(--primary);text-decoration:underline}
 <div class="chapTitle" id="tLang"></div>
 <div class="pills" id="langPills"></div>
 <div class="note" id="note"></div>
-<footer><a href="index.html" id="footBack"></a> · <a href="https://www.fredericjaccard.com">Frédéric Jaccard</a></footer>
+<footer><a href="index.html" id="footBack"></a> · <a href="https://fredericjaccard.com">Frédéric Jaccard</a></footer>
 </div>
 <script>
 const $ = id => document.getElementById(id);
-let lang = (function(){try{var s=localStorage.getItem("fj-lang");return (s==="fr"||s==="en")?s:"fr";}catch(e){return "fr";}})();
+let lang=(function(){try{var c=document.cookie.match(/(?:^|;\s*)fj-lang=([a-z]{2})/);if(c&&(c[1]==="fr"||c[1]==="en"))return c[1];}catch(e){}try{var s=localStorage.getItem("fj-lang");return(s==="fr"||s==="en")?s:"fr";}catch(e){return"fr";}})();
 const DATA = {
  fr:{
   kicker:"À PROPOS", backTop:"← Page d'accueil", footBack:"← Page d'accueil",
@@ -172,7 +172,7 @@ function applyLang(){
   $("langPills").innerHTML = t.langs.map(l => `<span class="pill">${l}</span>`).join("");
   $("note").textContent = t.note;
 }
-$("langBtn").onclick = () => { lang = lang==="fr" ? "en" : "fr"; try{localStorage.setItem("fj-lang",lang);}catch(e){} applyLang(); };
+$("langBtn").onclick = () => { lang = lang==="fr" ? "en" : "fr"; try{localStorage.setItem("fj-lang",lang);document.cookie="fj-lang="+lang+";domain=.fredericjaccard.com;path=/;max-age=31536000;SameSite=Lax";}catch(e){} applyLang(); };
 function isFs(){return document.fullscreenElement||document.webkitFullscreenElement;}
 $("fsBtn").onclick = () => {
   if(isFs()){(document.exitFullscreen||document.webkitExitFullscreen).call(document);}
