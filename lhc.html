@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Private Tab Share</title>
+  <style>
+    :root { color-scheme: dark; font: 17px/1.5 system-ui; }
+    body { max-width: 700px; margin: 40px auto; padding: 0 18px; background: #10141b; }
+    section { padding: 18px; margin: 14px 0; background: #1a2230; border-radius: 12px; }
+    input, select, button { font: inherit; padding: 8px 12px; margin: 4px 0; border-radius: 8px; }
+    button { cursor: pointer; }
+    label { display: block; }
+    #pairCode { font-size: 2.4rem; letter-spacing: .15em; }
+    video { width: 100%; max-height: 72vh; background: #000; }
+  </style>
+  <script src="https://unpkg.com/peerjs@1.5.5/dist/peerjs.min.js"></script>
+</head>
+<body>
+  <main>
+    <h1>Private Tab Share</h1>
+
+    <section id="setup">
+      <div id="shareControls" hidden>
+        <label for="quality">Sharing quality</label>
+        <select id="quality">
+          <option value="720">720p</option>
+          <option value="480">480p · weak connection</option>
+        </select>
+        <button id="share" type="button">Share a tab</button>
+      </div>
+      <form id="watchForm">
+        <label for="watchCode">Five-digit pairing code</label>
+        <input id="watchCode" inputmode="numeric" pattern="[0-9]{5}"
+               maxlength="5" autocomplete="off" required>
+        <button>Watch</button>
+      </form>
+    </section>
+
+    <section>
+      <div id="pairCode" hidden></div>
+      <p id="status" role="status">Ready.</p>
+      <button id="allow" type="button" hidden>Allow viewer</button>
+      <button id="decline" type="button" hidden>Decline</button>
+      <button id="end" type="button" hidden>End session</button>
+    </section>
+
+    <video id="video" controls playsinline hidden></video>
+  </main>
+
+  <script>
+    const el = id => document.getElementById(id);
+    const say = message => { el("status").textContent = message; };
+    const duration = 5 * 60 * 1000;
+    const peerOptions = {
+      secure: true,
+      config: {
+        iceServers: [{ urls: "stun:stun.l.google.com:19302" }]
+      }
+    };
+    const namespace = "tab-share-" + location.hostname.replace(/[^a-z0-9]/gi, "-") + "-";
+    const randomNumber = digits => {
+      const range = 10 ** digits;
+      const limit = Math.floor(2 ** 32 / range) * range;
+      const value = new Uint32Array(1);
+      do { crypto.getRandomValues(value); } while (value[0] >= limit);
+      return String(value[0] % range).padStart(digits, "0");
+    };
+
+    let active;
+    el("shareControls").hidden = !navigator.mediaDevices?.getDisplayMedia;
+
+    function hideApproval() {
+      el("allow").hidden = el("decline").hidden = true;
+    }
+
+    function begin() {
+      const run = {};
+      active = run;
+      el("setup").hidden = true;
+      el("end").hidden = false;
+      return run;
+    }
+
+    function end(run, message) {
+      if (active !== run) return;
+      active = undefined;
+      clearTimeout(run.expiry);
+      clearTimeout(run.timeout);
+      run.call?.close();
+      run.connection?.close();
+      run.peer?.destroy();
+      run.stream?.getTracks().forEach(track => track.stop());
+      el("video").srcObject = null;
+      el("video").hidden = true;
+      el("pairCode").hidden = true;
+      el("setup").hidden = false;
+      el("end").hidden = true;
+      hideApproval();
+      say(message);
+    }
+
+    function watchCall(run, call) {
+      run.call = call;
+      clearTimeout(run.timeout);
+      run.timeout = setTimeout(() => {
+        end(run, "Could not establish a direct video connection.");
+      }, 25000);
+
+      function connected() {
+        if (active !== run) return;
+        clearTimeout(run.timeout);
+        say("Connected.");
+      }
+
+      const connection = call.peerConnection;
+      if (connection) {
+        connection.addEventListener("connectionstatechange", () => {
+          if (connection.connectionState === "connected") connected();
+          if (connection.connectionState === "failed") {
+            end(run, "The direct video connection failed.");
+          }
+        });
+        if (connection.connectionState === "connected") connected();
+      }
+      call.on("error", () => end(run, "The video connection failed."));
+      call.on("close", () => end(run, "The video connection ended."));
+      return connected;
+    }
+
+    function listenForViewer(run, retries = 4) {
+      const code = randomNumber(5);
+      const peer = new Peer(namespace + code, peerOptions);
+      run.peer = peer;
+
+      peer.on("error", error => {
+        if (active !== run || run.peer !== peer) return;
+        if (error.type === "unavailable-id" && retries > 0) {
+          peer.destroy();
+          listenForViewer(run, retries - 1);
+          return;
+        }
+        end(run, "PeerJS Cloud could not open the sharing session.");
+      });
+
+      peer.on("open", () => {
+        if (active !== run || run.peer !== peer) return;
+        clearTimeout(run.timeout);
+        run.deadline = Date.now() + duration;
+        run.expiry = setTimeout(() => end(run, "Code expired. Start a new share."), duration);
+        el("pairCode").textContent = code;
+        el("pairCode").hidden = false;
+        say("Enter this code on the viewing device within five minutes.");
+      });
+
+      peer.on("connection", connection => {
+        if (active !== run || run.connection || Date.now() >= run.deadline) {
+          connection.close();
+          return;
+        }
+        run.connection = connection;
+        const nonce = crypto.randomUUID();
+        const confirmation = randomNumber(4);
+        run.nonce = nonce;
+
+        connection.on("open", () => {
+          if (active !== run || run.connection !== connection) return;
+          connection.send({ confirmation, nonce });
+          say("Check that the viewer displays " + confirmation + ", then allow it.");
+          el("allow").hidden = el("decline").hidden = false;
+        });
+
+        function release() {
+          if (active !== run || run.connection !== connection) return;
+          if (run.call) {
+            end(run, "The viewer disconnected.");
+            return;
+          }
+          run.connection = undefined;
+          hideApproval();
+          say("Waiting for a viewer.");
+        }
+        connection.on("error", () => {
+          release();
+          connection.close();
+        });
+        connection.on("close", release);
+      });
+    }
+
+    el("share").onclick = async () => {
+      if (typeof Peer !== "function") {
+        say("Could not load PeerJS. Reload the page and try again.");
+        return;
+      }
+      const run = begin();
+      const height = Number(el("quality").value);
+      try {
+        say("Choose the browser tab. Enable tab audio if offered.");
+        const stream = await navigator.mediaDevices.getDisplayMedia({
+          video: { width: { max: height === 720 ? 1280 : 854 },
+                   height: { max: height }, frameRate: { max: 30 } },
+          audio: true,
+          selfBrowserSurface: "exclude",
+          systemAudio: "exclude"
+        });
+        if (active !== run) {
+          stream.getTracks().forEach(track => track.stop());
+          return;
+        }
+        run.stream = stream;
+        const track = stream.getVideoTracks()[0];
+        track.contentHint = "motion";
+        track.onended = () => end(run, "Tab sharing ended.");
+        say("Opening a pairing session…");
+        run.timeout = setTimeout(() => end(run, "PeerJS Cloud did not respond."), 15000);
+        listenForViewer(run);
+      } catch (error) {
+        end(run, error.message);
+      }
+    };
+
+    el("allow").onclick = () => {
+      const run = active;
+      if (!run?.connection?.open || run.call) return;
+      if (Date.now() >= run.deadline) {
+        end(run, "Code expired. Start a new share.");
+        return;
+      }
+      hideApproval();
+      el("pairCode").hidden = true;
+      say("Connecting video…");
+      try {
+        const call = run.peer.call(run.connection.peer, run.stream, {
+          metadata: { nonce: run.nonce }
+        });
+        if (!call) throw new Error("Could not start the video connection.");
+        clearTimeout(run.expiry);
+        watchCall(run, call);
+      } catch (error) {
+        end(run, error.message);
+      }
+    };
+
+    el("decline").onclick = () => {
+      const connection = active?.connection;
+      if (!connection) return;
+      active.connection = undefined;
+      hideApproval();
+      say("Viewer declined. Waiting for a viewer.");
+      connection.close();
+    };
+
+    el("watchForm").onsubmit = event => {
+      event.preventDefault();
+      if (typeof Peer !== "function") {
+        say("Could not load PeerJS. Reload the page and try again.");
+        return;
+      }
+      const run = begin();
+      const host = namespace + el("watchCode").value;
+      try {
+        const peer = new Peer(peerOptions);
+        run.peer = peer;
+        say("Finding the sharing computer…");
+        run.timeout = setTimeout(() => {
+          end(run, "Could not pair. Check the code and try again. The networks may block a direct connection.");
+        }, 25000);
+
+        peer.on("error", error => {
+          end(run, error.type === "peer-unavailable"
+            ? "Code unavailable or expired. Ask for a fresh code."
+            : "Could not connect to the sharing computer.");
+        });
+        peer.on("open", () => {
+          if (active !== run) return;
+          const connection = peer.connect(host, { reliable: true, serialization: "json" });
+          run.connection = connection;
+          connection.on("error", () => end(run, "Pairing connection failed."));
+          connection.on("close", () => end(run, "The sharing computer closed the connection."));
+          connection.on("data", message => {
+            if (active !== run || typeof message?.nonce !== "string" ||
+                !/^[0-9]{4}$/.test(message.confirmation)) return;
+            run.nonce = message.nonce;
+            clearTimeout(run.timeout);
+            run.timeout = setTimeout(() => end(run, "Approval timed out."), duration);
+            say("Confirmation number: " + message.confirmation + ". Approve on the sharing computer.");
+          });
+        });
+        peer.on("call", call => {
+          if (active !== run || run.call || call.peer !== host || !run.nonce ||
+              call.metadata?.nonce !== run.nonce) {
+            call.close();
+            return;
+          }
+          say("Connecting video…");
+          call.answer();
+          const connected = watchCall(run, call);
+          call.on("stream", stream => {
+            if (active !== run) return;
+            connected();
+            const video = el("video");
+            video.srcObject = stream;
+            video.hidden = false;
+            video.play().catch(() => say("Connected. Tap Play to watch."));
+          });
+        });
+      } catch (error) {
+        end(run, error.message);
+      }
+    };
+
+    el("end").onclick = () => end(active, "Session ended.");
+    window.addEventListener("pagehide", () => {
+      if (active) end(active, "Session ended.");
+    });
+  </script>
+</body>
+</html>
