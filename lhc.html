@@ -22,11 +22,6 @@
 
     <section id="setup">
       <div id="shareControls" hidden>
-        <label for="quality">Sharing quality</label>
-        <select id="quality">
-          <option value="720">720p</option>
-          <option value="480">480p · weak connection</option>
-        </select>
         <button id="share" type="button">Share a tab</button>
       </div>
       <form id="watchForm">
@@ -38,6 +33,16 @@
     </section>
 
     <section>
+      <div id="qualityControls" hidden>
+        <label for="quality">Stream quality</label>
+        <select id="quality" aria-describedby="qualityStatus">
+          <option value="smooth">Smooth · up to 540p / 30 fps</option>
+          <option value="weak">Weak connection · up to 360p / 24 fps</option>
+          <option value="sharp">Sharper · up to 720p / 30 fps</option>
+          <option value="motion">Fast motion · up to 720p / 60 fps</option>
+        </select>
+        <p id="qualityStatus" aria-live="polite"></p>
+      </div>
       <div id="pairCode" hidden></div>
       <p id="status" role="status">Ready.</p>
       <button id="allow" type="button" hidden>Allow viewer</button>
@@ -67,7 +72,66 @@
       return String(value[0] % range).padStart(digits, "0");
     };
 
+    const quality = el("quality");
+    const qualityStatus = el("qualityStatus");
+    const presets = {
+      smooth: { width: 960, height: 540, fps: 30, bitrate: 1_300_000 },
+      weak: { width: 640, height: 360, fps: 24, bitrate: 600_000 },
+      sharp: { width: 1280, height: 720, fps: 30, bitrate: 2_300_000 },
+      motion: { width: 1280, height: 720, fps: 60, bitrate: 4_000_000 }
+    };
     let active;
+
+    function captureLimits({ width, height, fps }) {
+      return { width: { max: width }, height: { max: height }, frameRate: { max: fps } };
+    }
+
+    function updateQuality(run) {
+      run.qualityUpdate = (run.qualityUpdate ?? Promise.resolve()).then(async () => {
+        if (active !== run) return;
+        const selected = quality.value;
+        const preset = presets[selected];
+        const track = run.stream.getVideoTracks()[0];
+        if (run.capturePreset !== selected) {
+          try {
+            await track.applyConstraints(captureLimits(preset));
+            run.capturePreset = selected;
+          } catch {
+            if (active === run) {
+              quality.value = run.capturePreset;
+              qualityStatus.textContent = "This browser could not change the capture quality.";
+            }
+            return;
+          }
+        }
+        if (active !== run) return;
+
+        const sender = run.call?.peerConnection?.getSenders().find(item => item.track === track);
+        const parameters = sender?.getParameters();
+        const [encoding] = parameters?.encodings ?? [];
+        if (encoding) {
+          encoding.maxBitrate = preset.bitrate;
+          encoding.maxFramerate = preset.fps;
+          parameters.degradationPreference = "maintain-framerate";
+          try {
+            await sender.setParameters(parameters);
+          } catch {
+            if (active === run && quality.value === selected) {
+              qualityStatus.textContent = "Capture quality changed. The browser is managing the bitrate.";
+            }
+            return;
+          }
+        }
+        if (active === run && quality.value === selected) {
+          qualityStatus.textContent = "Change quality any time. Try Weak connection if video freezes.";
+        }
+      });
+    }
+
+    quality.onchange = () => {
+      if (active?.stream) updateQuality(active);
+    };
+
     el("shareControls").hidden = !navigator.mediaDevices?.getDisplayMedia;
 
     function hideApproval() {
@@ -95,6 +159,8 @@
       el("video").hidden = true;
       el("pairCode").hidden = true;
       el("setup").hidden = false;
+      el("qualityControls").hidden = true;
+      qualityStatus.textContent = "";
       el("end").hidden = true;
       hideApproval();
       say(message);
@@ -111,6 +177,7 @@
         if (active !== run) return;
         clearTimeout(run.timeout);
         say("Connected.");
+        if (run.stream) updateQuality(run);
       }
 
       const connection = call.peerConnection;
@@ -194,12 +261,11 @@
         return;
       }
       const run = begin();
-      const height = Number(el("quality").value);
+      const selected = quality.value;
       try {
         say("Choose the browser tab. Enable tab audio if offered.");
         const stream = await navigator.mediaDevices.getDisplayMedia({
-          video: { width: { max: height === 720 ? 1280 : 854 },
-                   height: { max: height }, frameRate: { max: 30 } },
+          video: captureLimits(presets[selected]),
           audio: true,
           selfBrowserSurface: "exclude",
           systemAudio: "exclude"
@@ -209,6 +275,9 @@
           return;
         }
         run.stream = stream;
+        run.capturePreset = selected;
+        el("qualityControls").hidden = false;
+        qualityStatus.textContent = "Change quality any time. Try Weak connection if video freezes.";
         const track = stream.getVideoTracks()[0];
         track.contentHint = "motion";
         track.onended = () => end(run, "Tab sharing ended.");
